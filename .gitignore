@@ -1,0 +1,22 @@
+# local notes
+project.md
+
+# python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# claude
+.claude/
+
+# docker
+*.pid

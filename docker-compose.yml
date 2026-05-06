@@ -1,0 +1,51 @@
+services:
+  target:
+    build: ./target
+    container_name: levee-target
+    networks:
+      levee_net:
+        ipv4_address: 172.30.0.10
+    expose:
+      - "8080"
+
+  mitigation:
+    build: ./mitigation
+    container_name: levee-mitigation
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    networks:
+      levee_net:
+        ipv4_address: 172.30.0.20
+    ports:
+      - "5001:5000"
+    environment:
+      - TARGET_HOST=172.30.0.10
+      - TARGET_PORT=8080
+      - SNIFF_IFACE=eth0
+      - BUCKET_CAPACITY=20
+      - BUCKET_LEAK_RATE=10
+      - BLOOM_BITS=100000
+      - BLOOM_HASHES=4
+    depends_on:
+      - target
+
+  attacker:
+    build: ./attacker
+    container_name: levee-attacker
+    networks:
+      levee_net:
+        ipv4_address: 172.30.0.30
+    profiles: ["attack"]
+    environment:
+      - TARGET_HOST=172.30.0.20
+      - TARGET_PORT=8080
+      - RATE=200
+      - DURATION=20
+
+networks:
+  levee_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

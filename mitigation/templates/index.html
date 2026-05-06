@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Levee — DDoS Mitigation</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", monospace; margin: 24px; background: #0e1116; color: #d4d8df; }
+  h1 { font-size: 22px; margin: 0 0 4px; color: #e6edf3; }
+  .sub { color: #8b949e; margin-bottom: 20px; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 14px 16px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; margin: 0 0 10px; color: #8b949e; font-weight: 600; }
+  .big { font-size: 28px; font-weight: 600; color: #e6edf3; }
+  .row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid #21262d; font-size: 13px; }
+  .row:last-child { border-bottom: none; }
+  .pill { display: inline-block; background: #21262d; border-radius: 4px; padding: 1px 6px; font-size: 11px; color: #8b949e; }
+  .reason-bloom_hit { color: #f85149; }
+  .reason-bucket_overflow { color: #d29922; }
+  .ok { color: #3fb950; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #21262d; }
+  th { color: #8b949e; font-weight: 500; font-size: 11px; text-transform: uppercase; }
+  code { color: #79c0ff; }
+</style>
+</head>
+<body>
+<h1>Levee</h1>
+<div class="sub">DDoS mitigation engine — Bloom filter + leaky bucket. Auto-refreshing every 1s.</div>
+
+<div class="grid">
+  <div class="card">
+    <h2>Packets / sec</h2>
+    <div class="big" id="pps">0</div>
+    <div class="row"><span>Total packets</span><span id="ptotal">0</span></div>
+    <div class="row"><span>Uptime</span><span id="uptime">0s</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Decisions</h2>
+    <div class="row"><span class="ok">Allowed</span><span id="allowed">0</span></div>
+    <div class="row"><span style="color:#f85149">Blocked</span><span id="blocked">0</span></div>
+    <div class="row"><span>Bloom hit</span><span id="r_bloom">0</span></div>
+    <div class="row"><span>Bucket overflow</span><span id="r_bucket">0</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Bloom filter</h2>
+    <div class="row"><span>IPs added</span><span id="bloom_added">0</span></div>
+    <div class="row"><span>Bits</span><span id="bloom_bits">0</span></div>
+    <div class="row"><span>Hashes (k)</span><span id="bloom_k">0</span></div>
+    <div class="row"><span>Est. FP rate</span><span id="bloom_fp">0</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Protocol mix</h2>
+    <div id="proto"></div>
+  </div>
+
+  <div class="card">
+    <h2>Top buckets (fill level)</h2>
+    <table><thead><tr><th>IP</th><th>Level</th></tr></thead><tbody id="buckets"></tbody></table>
+  </div>
+
+  <div class="card" style="grid-column: span 2;">
+    <h2>Recent blocks</h2>
+    <table><thead><tr><th>Time</th><th>IP</th><th>Reason</th></tr></thead><tbody id="blocks"></tbody></table>
+  </div>
+</div>
+
+<script>
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  return d.toLocaleTimeString();
+}
+function fmtUptime(s) {
+  const m = Math.floor(s/60), sec = s%60;
+  return m + "m " + sec + "s";
+}
+async function tick() {
+  try {
+    const r = await fetch('/api/stats');
+    const s = await r.json();
+    document.getElementById('pps').textContent = s.packets_per_sec;
+    document.getElementById('ptotal').textContent = s.packets_total;
+    document.getElementById('uptime').textContent = fmtUptime(s.uptime_sec);
+    document.getElementById('allowed').textContent = s.allowed;
+    document.getElementById('blocked').textContent = s.blocked;
+    document.getElementById('r_bloom').textContent = s.block_reasons.bloom_hit || 0;
+    document.getElementById('r_bucket').textContent = s.block_reasons.bucket_overflow || 0;
+    document.getElementById('bloom_added').textContent = s.bloom.added;
+    document.getElementById('bloom_bits').textContent = s.bloom.bits;
+    document.getElementById('bloom_k').textContent = s.bloom.hashes;
+    document.getElementById('bloom_fp').textContent = (s.bloom.estimated_fp_rate * 100).toFixed(4) + '%';
+
+    const proto = document.getElementById('proto');
+    proto.innerHTML = '';
+    for (const [k, v] of Object.entries(s.proto_counts)) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = '<span>' + k + '</span><span>' + v + '</span>';
+      proto.appendChild(row);
+    }
+
+    const buckets = document.getElementById('buckets');
+    buckets.innerHTML = '';
+    for (const b of s.top_buckets) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td><code>' + b.ip + '</code></td><td>' + b.level + '</td>';
+      buckets.appendChild(tr);
+    }
+
+    const blocks = document.getElementById('blocks');
+    blocks.innerHTML = '';
+    for (const b of s.recent_blocks) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td>' + fmtTime(b.ts) + '</td><td><code>' + b.ip + '</code></td><td class="reason-' + b.reason + '">' + b.reason + '</td>';
+      blocks.appendChild(tr);
+    }
+  } catch(e) {}
+}
+setInterval(tick, 1000);
+tick();
+</script>
+</body>
+</html>
