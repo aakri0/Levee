@@ -16,7 +16,13 @@
   .pill { display: inline-block; background: #21262d; border-radius: 4px; padding: 1px 6px; font-size: 11px; color: #8b949e; }
   .reason-bloom_hit { color: #f85149; }
   .reason-bucket_overflow { color: #d29922; }
+  .reason-manual_block { color: #bc8cff; }
   .ok { color: #3fb950; }
+  input { background: #0e1116; border: 1px solid #30363d; border-radius: 4px; color: #d4d8df; padding: 5px 8px; font-size: 13px; }
+  button { background: #21262d; border: 1px solid #30363d; border-radius: 4px; color: #d4d8df; padding: 5px 10px; font-size: 13px; cursor: pointer; }
+  button:hover { background: #30363d; }
+  .legend { font-size: 11px; color: #8b949e; }
+  .legend b { font-weight: 600; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #21262d; }
   th { color: #8b949e; font-weight: 500; font-size: 11px; text-transform: uppercase; }
@@ -39,8 +45,15 @@
     <h2>Decisions</h2>
     <div class="row"><span class="ok">Allowed</span><span id="allowed">0</span></div>
     <div class="row"><span style="color:#f85149">Blocked</span><span id="blocked">0</span></div>
+    <div class="row"><span>Block rate</span><span id="block_rate">0%</span></div>
     <div class="row"><span>Bloom hit</span><span id="r_bloom">0</span></div>
     <div class="row"><span>Bucket overflow</span><span id="r_bucket">0</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Allowlist</h2>
+    <div class="row"><span>Trusted IPs</span><span id="allowlist_count">0</span></div>
+    <div id="allowlist"></div>
   </div>
 
   <div class="card">
@@ -62,8 +75,25 @@
   </div>
 
   <div class="card" style="grid-column: span 2;">
+    <h2>Live traffic — last 60s</h2>
+    <svg id="chart" width="100%" height="120" viewBox="0 0 600 120" preserveAspectRatio="none"></svg>
+    <div class="legend"><b style="color:#58a6ff">— packets/sec</b> &nbsp; <b style="color:#f85149">— blocks/sec</b> &nbsp; <span id="chart_scale"></span></div>
+  </div>
+
+  <div class="card">
+    <h2>Manual block</h2>
+    <div style="display:flex; gap:6px; margin-bottom:8px;">
+      <input id="manual_ip" placeholder="e.g. 172.30.0.30" style="flex:1;">
+      <button onclick="manualBlock()">Block</button>
+      <button onclick="manualUnblock()">Unblock</button>
+    </div>
+    <div class="sub" id="manual_msg" style="margin:0 0 8px; min-height:16px;"></div>
+    <div id="manual_list"></div>
+  </div>
+
+  <div class="card" style="grid-column: span 2;">
     <h2>Recent blocks</h2>
-    <table><thead><tr><th>Time</th><th>IP</th><th>Reason</th></tr></thead><tbody id="blocks"></tbody></table>
+    <table><thead><tr><th>Time</th><th>IP</th><th>Reason</th><th>Country</th><th>ASN</th></tr></thead><tbody id="blocks"></tbody></table>
   </div>
 </div>
 
@@ -76,6 +106,54 @@ function fmtUptime(s) {
   const m = Math.floor(s/60), sec = s%60;
   return m + "m " + sec + "s";
 }
+const SVGNS = 'http://www.w3.org/2000/svg';
+function drawChart(history) {
+  const svg = document.getElementById('chart');
+  svg.innerHTML = '';
+  if (!history || !history.length) return;
+  const W = 600, H = 120, pad = 6, n = history.length;
+  const maxPps = Math.max(1, ...history.map(h => h.pps));
+  const maxBps = Math.max(1, ...history.map(h => h.bps));
+  function line(key, max, color) {
+    const pts = history.map((h, i) => {
+      const x = pad + (n === 1 ? 0 : i / (n - 1)) * (W - 2 * pad);
+      const y = H - pad - (h[key] / max) * (H - 2 * pad);
+      return x.toFixed(1) + ',' + y.toFixed(1);
+    }).join(' ');
+    const el = document.createElementNS(SVGNS, 'polyline');
+    el.setAttribute('points', pts);
+    el.setAttribute('fill', 'none');
+    el.setAttribute('stroke', color);
+    el.setAttribute('stroke-width', '2');
+    svg.appendChild(el);
+  }
+  line('pps', maxPps, '#58a6ff');
+  line('bps', maxBps, '#f85149');
+  document.getElementById('chart_scale').textContent =
+    'peak ' + maxPps + ' pps / ' + maxBps + ' bps';
+}
+async function manualBlock() {
+  const ip = document.getElementById('manual_ip').value.trim();
+  if (!ip) return;
+  const r = await fetch('/api/block', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ip})
+  });
+  const j = await r.json();
+  document.getElementById('manual_msg').textContent =
+    r.ok ? ('Blocked ' + ip) : (j.error || 'error');
+}
+async function manualUnblock() {
+  const ip = document.getElementById('manual_ip').value.trim();
+  if (!ip) return;
+  const r = await fetch('/api/unblock', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ip})
+  });
+  const j = await r.json();
+  document.getElementById('manual_msg').textContent =
+    r.ok ? (j.note && j.note !== 'ok' ? j.note : ('Unblocked ' + ip)) : (j.error || 'error');
+}
 async function tick() {
   try {
     const r = await fetch('/api/stats');
@@ -85,8 +163,22 @@ async function tick() {
     document.getElementById('uptime').textContent = fmtUptime(s.uptime_sec);
     document.getElementById('allowed').textContent = s.allowed;
     document.getElementById('blocked').textContent = s.blocked;
+    const total = s.allowed + s.blocked;
+    const rate = total ? (s.blocked / total * 100) : 0;
+    document.getElementById('block_rate').textContent = rate.toFixed(1) + '%';
     document.getElementById('r_bloom').textContent = s.block_reasons.bloom_hit || 0;
     document.getElementById('r_bucket').textContent = s.block_reasons.bucket_overflow || 0;
+
+    const allowlist = s.allowlist || [];
+    document.getElementById('allowlist_count').textContent = allowlist.length;
+    const al = document.getElementById('allowlist');
+    al.innerHTML = '';
+    for (const ip of allowlist) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = '<span><code>' + ip + '</code></span><span class="ok">trusted</span>';
+      al.appendChild(row);
+    }
     document.getElementById('bloom_added').textContent = s.bloom.added;
     document.getElementById('bloom_bits').textContent = s.bloom.bits;
     document.getElementById('bloom_k').textContent = s.bloom.hashes;
@@ -112,10 +204,26 @@ async function tick() {
     const blocks = document.getElementById('blocks');
     blocks.innerHTML = '';
     for (const b of s.recent_blocks) {
+      const geo = b.geo || {country: '-', asn: '-'};
       const tr = document.createElement('tr');
-      tr.innerHTML = '<td>' + fmtTime(b.ts) + '</td><td><code>' + b.ip + '</code></td><td class="reason-' + b.reason + '">' + b.reason + '</td>';
+      tr.innerHTML = '<td>' + fmtTime(b.ts) + '</td><td><code>' + b.ip + '</code></td>'
+        + '<td class="reason-' + b.reason + '">' + b.reason + '</td>'
+        + '<td>' + geo.country + '</td><td>' + geo.asn + '</td>';
       blocks.appendChild(tr);
     }
+
+    const manual = s.manual_blocks || [];
+    const ml = document.getElementById('manual_list');
+    ml.innerHTML = '';
+    for (const ip of manual) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = '<span><code>' + ip + '</code></span>'
+        + '<span class="reason-manual_block">manual</span>';
+      ml.appendChild(row);
+    }
+
+    drawChart(s.history);
   } catch(e) {}
 }
 setInterval(tick, 1000);

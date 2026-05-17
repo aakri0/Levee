@@ -1,6 +1,7 @@
 import os
 import threading
 import time
+from collections import deque
 
 from bloom_filter import BloomFilter
 from leaky_bucket import LeakyBucketRegistry
@@ -16,6 +17,23 @@ def env_int(name: str, default: int) -> int:
 
 def env_float(name: str, default: float) -> float:
     return float(os.environ.get(name, default))
+
+
+def start_sampler(stats: dict, stats_lock: threading.Lock):
+    """Append a (pps, blocks/sec) sample every second for the live chart."""
+    def run():
+        last_blocked = 0
+        while True:
+            time.sleep(1)
+            with stats_lock:
+                blocked = stats["blocked"]
+                stats["history"].append({
+                    "ts": time.time(),
+                    "pps": stats["packets_per_sec"],
+                    "bps": max(0, blocked - last_blocked),
+                })
+                last_blocked = blocked
+    threading.Thread(target=run, daemon=True).start()
 
 
 def main():
@@ -41,9 +59,16 @@ def main():
         "allowed": 0,
         "blocked": 0,
         "block_reasons": {},
+        "history": deque(maxlen=60),
     }
 
-    blocker = Blocker(bloom, bucket, stats)
+    allowlist = {
+        ip.strip() for ip in os.environ.get("ALLOWLIST", "").split(",") if ip.strip()
+    }
+    if allowlist:
+        print(f"[levee] allowlist active for {len(allowlist)} IP(s): {sorted(allowlist)}")
+
+    blocker = Blocker(bloom, bucket, stats, allowlist=allowlist)
 
     sniffer = PacketSniffer(iface=iface, stats=stats, stats_lock=stats_lock)
     sniffer.start()
@@ -51,6 +76,8 @@ def main():
     proxy = TCPProxy(listen_port=8080, target_host=target_host,
                      target_port=target_port, blocker=blocker)
     proxy.start()
+
+    start_sampler(stats, stats_lock)
 
     print(f"[levee] mitigation up. proxying :8080 -> {target_host}:{target_port}, sniffing {iface}")
     run_dashboard(stats, stats_lock, blocker, bucket, bloom, host="0.0.0.0", port=5000)

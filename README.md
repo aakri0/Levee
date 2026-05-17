@@ -55,6 +55,7 @@ Set on the `mitigation` service in `docker-compose.yml`:
 | `BLOOM_HASHES` | 4 | Number of hash functions (k) |
 | `TARGET_HOST` | 172.30.0.10 | Backend host the proxy forwards to |
 | `TARGET_PORT` | 8080 | Backend port |
+| `ALLOWLIST` | (empty) | Comma-separated IPs that always bypass blocking |
 
 At m=100,000 / k=4, the estimated false-positive rate stays under 0.001%
 for up to ~1,000 blocked IPs. The dashboard shows the live estimate.
@@ -69,10 +70,18 @@ mitigation/
   blocker.py       evaluate(ip) → (allowed, reason)
   proxy.py         TCP listener, splices to backend on accept
   sniffer.py       scapy thread, stats only
+  geoip.py         best-effort country/ASN lookup, cached
   dashboard.py     Flask /api/stats + index.html
 target/server.py   trivial echo backend
 attacker/flood.py  multi-threaded TCP connect flood
 ```
+
+## Allowlist
+
+IPs listed in `ALLOWLIST` skip the Bloom filter and leaky bucket entirely —
+they are always forwarded and counted as `allowed`. Useful for trusted
+monitoring or health-check sources that should never be throttled. The
+dashboard shows the active allowlist.
 
 ## API
 
@@ -89,9 +98,31 @@ attacker/flood.py  multi-threaded TCP connect flood
   "block_reasons": {"bucket_overflow": 1, "bloom_hit": 1304},
   "bloom": {"added": 1, "bits": 100000, "hashes": 4, "estimated_fp_rate": 0.0},
   "top_buckets": [{"ip": "172.30.0.30", "level": 0.0}],
-  "recent_blocks": [{"ts": 1778..., "ip": "172.30.0.30", "reason": "bloom_hit"}]
+  "recent_blocks": [{"ts": 1778..., "ip": "172.30.0.30", "reason": "bloom_hit",
+                     "geo": {"country": "Private network", "asn": "-"}}],
+  "allowlist": ["172.30.0.50"],
+  "manual_blocks": ["203.0.113.7"],
+  "history": [{"ts": 1778..., "pps": 5, "bps": 0}]
 }
 ```
+
+`GET /metrics` exposes the same counters in Prometheus text format, ready to
+scrape (`levee_connections_blocked_total`, `levee_packets_per_second`, etc.).
+
+### Manual block / unblock
+
+Block or unblock an IP by hand:
+
+```sh
+curl -X POST localhost:5001/api/block   -H 'Content-Type: application/json' -d '{"ip":"203.0.113.7"}'
+curl -X POST localhost:5001/api/unblock -H 'Content-Type: application/json' -d '{"ip":"203.0.113.7"}'
+```
+
+Manual blocks are kept in a separate set (not the Bloom filter), so they can
+be removed again. `unblock` cannot undo a Bloom-filter block — the filter has
+no eviction. Each blocked IP in `recent_blocks` is enriched with a best-effort
+Geo-IP lookup (country + ASN); private/reserved addresses are labelled
+locally without a network call.
 
 ## Limitations
 

@@ -1,7 +1,9 @@
 import threading
 import time
 
-from flask import Flask, jsonify, render_template
+from flask import Flask, jsonify, render_template, request
+
+import geoip
 
 
 def run_dashboard(stats: dict, stats_lock: threading.Lock, blocker, bucket, bloom,
@@ -12,8 +14,7 @@ def run_dashboard(stats: dict, stats_lock: threading.Lock, blocker, bucket, bloo
     def index():
         return render_template("index.html")
 
-    @app.route("/api/stats")
-    def api_stats():
+    def _snapshot():
         with stats_lock:
             snap = {
                 "uptime_sec": int(time.time() - stats["started_at"]),
@@ -23,6 +24,7 @@ def run_dashboard(stats: dict, stats_lock: threading.Lock, blocker, bucket, bloo
                 "allowed": stats["allowed"],
                 "blocked": stats["blocked"],
                 "block_reasons": dict(stats["block_reasons"]),
+                "history": list(stats["history"]),
             }
         snap["bloom"] = {
             "added": bloom.added,
@@ -30,13 +32,83 @@ def run_dashboard(stats: dict, stats_lock: threading.Lock, blocker, bucket, bloo
             "hashes": bloom.num_hashes,
             "estimated_fp_rate": round(bloom.estimated_fp_rate(), 6),
         }
+        snap["allowlist"] = sorted(blocker.allowlist)
+        snap["manual_blocks"] = sorted(blocker.manual_blocks)
         snap["top_buckets"] = [
             {"ip": ip, "level": round(lvl, 2)} for ip, lvl in bucket.snapshot(top_n=10)
         ]
         snap["recent_blocks"] = [
-            {"ts": ts, "ip": ip, "reason": reason}
+            {"ts": ts, "ip": ip, "reason": reason, "geo": geoip.lookup(ip)}
             for ts, ip, reason in blocker.recent_blocks(20)
         ]
-        return jsonify(snap)
+        return snap
+
+    @app.route("/api/stats")
+    def api_stats():
+        return jsonify(_snapshot())
+
+    def _request_ip():
+        data = request.get_json(silent=True) or {}
+        return (data.get("ip") or "").strip()
+
+    @app.route("/api/block", methods=["POST"])
+    def api_block():
+        ip = _request_ip()
+        if not ip:
+            return jsonify({"error": "missing 'ip' in JSON body"}), 400
+        blocker.block(ip)
+        return jsonify({"blocked": ip, "manual_blocks": sorted(blocker.manual_blocks)})
+
+    @app.route("/api/unblock", methods=["POST"])
+    def api_unblock():
+        ip = _request_ip()
+        if not ip:
+            return jsonify({"error": "missing 'ip' in JSON body"}), 400
+        was_manual = blocker.unblock(ip)
+        note = "ok"
+        if not was_manual:
+            note = "IP was not manually blocked"
+        elif ip in blocker.bloom:
+            note = "manual block removed, but IP is still in the Bloom filter (no eviction)"
+        return jsonify({
+            "unblocked": ip,
+            "was_manually_blocked": was_manual,
+            "note": note,
+            "manual_blocks": sorted(blocker.manual_blocks),
+        })
+
+    @app.route("/metrics")
+    def metrics():
+        s = _snapshot()
+        lines = [
+            "# HELP levee_uptime_seconds Time since the mitigation engine started.",
+            "# TYPE levee_uptime_seconds gauge",
+            f"levee_uptime_seconds {s['uptime_sec']}",
+            "# HELP levee_packets_total Packets observed by the sniffer.",
+            "# TYPE levee_packets_total counter",
+            f"levee_packets_total {s['packets_total']}",
+            "# HELP levee_packets_per_second Packets observed in the last second.",
+            "# TYPE levee_packets_per_second gauge",
+            f"levee_packets_per_second {s['packets_per_sec']}",
+            "# HELP levee_connections_allowed_total Connections forwarded to the backend.",
+            "# TYPE levee_connections_allowed_total counter",
+            f"levee_connections_allowed_total {s['allowed']}",
+            "# HELP levee_connections_blocked_total Connections dropped at the proxy.",
+            "# TYPE levee_connections_blocked_total counter",
+            f"levee_connections_blocked_total {s['blocked']}",
+            "# HELP levee_blocks_by_reason_total Blocked connections grouped by reason.",
+            "# TYPE levee_blocks_by_reason_total counter",
+        ]
+        for reason, count in s["block_reasons"].items():
+            lines.append(f'levee_blocks_by_reason_total{{reason="{reason}"}} {count}')
+        lines += [
+            "# HELP levee_bloom_added Total IPs inserted into the Bloom filter.",
+            "# TYPE levee_bloom_added gauge",
+            f"levee_bloom_added {s['bloom']['added']}",
+            "# HELP levee_bloom_estimated_fp_rate Estimated Bloom false-positive rate.",
+            "# TYPE levee_bloom_estimated_fp_rate gauge",
+            f"levee_bloom_estimated_fp_rate {s['bloom']['estimated_fp_rate']}",
+        ]
+        return "\n".join(lines) + "\n", 200, {"Content-Type": "text/plain; version=0.0.4"}
 
     app.run(host=host, port=port, threaded=True, use_reloader=False)
