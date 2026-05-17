@@ -1,7 +1,10 @@
+import csv
+import io
+import os
 import threading
 import time
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request
 
 import geoip
 
@@ -9,6 +12,7 @@ import geoip
 def run_dashboard(stats: dict, stats_lock: threading.Lock, blocker, bucket, bloom,
                   host: str = "0.0.0.0", port: int = 5000):
     app = Flask(__name__)
+    alert_threshold_bps = int(os.environ.get("ALERT_BPS", 20))
 
     @app.route("/")
     def index():
@@ -30,6 +34,10 @@ def run_dashboard(stats: dict, stats_lock: threading.Lock, blocker, bucket, bloo
             "added": bloom.added,
             "bits": bloom.num_bits,
             "hashes": bloom.num_hashes,
+            "decays": bloom.decays,
+            "decay_interval": bloom.decay_interval,
+            "seconds_to_decay": max(0, round(bloom.next_decay_at - time.time())),
+            "fill_ratio": round(bloom.fill_ratio(), 6),
             "estimated_fp_rate": round(bloom.estimated_fp_rate(), 6),
         }
         snap["allowlist"] = sorted(blocker.allowlist)
@@ -41,11 +49,32 @@ def run_dashboard(stats: dict, stats_lock: threading.Lock, blocker, bucket, bloo
             {"ts": ts, "ip": ip, "reason": reason, "geo": geoip.lookup(ip)}
             for ts, ip, reason in blocker.recent_blocks(20)
         ]
+        snap["alert_threshold_bps"] = alert_threshold_bps
         return snap
 
     @app.route("/api/stats")
     def api_stats():
         return jsonify(_snapshot())
+
+    @app.route("/healthz")
+    def healthz():
+        with stats_lock:
+            uptime = int(time.time() - stats["started_at"])
+        return jsonify({"status": "ok", "uptime_sec": uptime})
+
+    @app.route("/api/blocks.csv")
+    def blocks_csv():
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["timestamp", "ip", "reason", "country", "asn"])
+        for ts, ip, reason in blocker.recent_blocks(200):
+            geo = geoip.lookup(ip)
+            writer.writerow([ts, ip, reason, geo["country"], geo["asn"]])
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=levee_blocks.csv"},
+        )
 
     def _request_ip():
         data = request.get_json(silent=True) or {}

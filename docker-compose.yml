@@ -28,6 +28,8 @@ services:
       - BLOOM_BITS=100000
       - BLOOM_HASHES=4
       - ALLOWLIST=
+      - ALERT_BPS=20
+      - BLOCK_DECAY_SEC=60
     depends_on:
       - target
 

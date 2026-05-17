@@ -36,6 +36,18 @@ def start_sampler(stats: dict, stats_lock: threading.Lock):
     threading.Thread(target=run, daemon=True).start()
 
 
+def start_decay(bloom, interval_sec: int):
+    """Periodically decay the counting Bloom filter so blocks expire."""
+    bloom.decay_interval = interval_sec
+
+    def run():
+        while True:
+            bloom.next_decay_at = time.time() + interval_sec
+            time.sleep(interval_sec)
+            bloom.decay()
+    threading.Thread(target=run, daemon=True).start()
+
+
 def main():
     target_host = os.environ.get("TARGET_HOST", "172.30.0.10")
     target_port = env_int("TARGET_PORT", 8080)
@@ -78,6 +90,10 @@ def main():
     proxy.start()
 
     start_sampler(stats, stats_lock)
+
+    decay_sec = env_int("BLOCK_DECAY_SEC", 60)
+    start_decay(bloom, decay_sec)
+    print(f"[levee] temporary blocks: Bloom filter decays every {decay_sec}s")
 
     print(f"[levee] mitigation up. proxying :8080 -> {target_host}:{target_port}, sniffing {iface}")
     run_dashboard(stats, stats_lock, blocker, bucket, bloom, host="0.0.0.0", port=5000)

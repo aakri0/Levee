@@ -27,11 +27,31 @@
   th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #21262d; }
   th { color: #8b949e; font-weight: 500; font-size: 11px; text-transform: uppercase; }
   code { color: #79c0ff; }
+  .status { display: flex; align-items: center; gap: 16px; border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; border: 1px solid #30363d; background: #161b22; transition: background .3s, border-color .3s; }
+  .status-ok { border-color: #238636; }
+  .status-alert { border-color: #f85149; background: #2d1416; }
+  .dot { width: 16px; height: 16px; border-radius: 50%; flex: none; }
+  .status-ok .dot { background: #3fb950; animation: pulse-green 2s infinite; }
+  .status-alert .dot { background: #f85149; animation: pulse-red 1s infinite; }
+  @keyframes pulse-green { 0% { box-shadow: 0 0 0 0 rgba(63,185,80,.7); } 70% { box-shadow: 0 0 0 14px rgba(63,185,80,0); } 100% { box-shadow: 0 0 0 0 rgba(63,185,80,0); } }
+  @keyframes pulse-red { 0% { box-shadow: 0 0 0 0 rgba(248,81,73,.7); } 70% { box-shadow: 0 0 0 16px rgba(248,81,73,0); } 100% { box-shadow: 0 0 0 0 rgba(248,81,73,0); } }
+  .status-label { font-size: 16px; font-weight: 700; color: #e6edf3; letter-spacing: 0.03em; }
+  .status-detail { font-size: 12px; color: #8b949e; margin-top: 2px; }
+  h2 a { font-size: 11px; color: #58a6ff; text-decoration: none; font-weight: 500; text-transform: none; letter-spacing: 0; }
+  h2 a:hover { text-decoration: underline; }
 </style>
 </head>
 <body>
 <h1>Levee</h1>
 <div class="sub">DDoS mitigation engine — Bloom filter + leaky bucket. Auto-refreshing every 1s.</div>
+
+<div id="status" class="status status-ok">
+  <span class="dot"></span>
+  <div>
+    <div id="status_label" class="status-label">SYSTEM PROTECTED</div>
+    <div id="status_detail" class="status-detail">Monitoring traffic — no active threat</div>
+  </div>
+</div>
 
 <div class="grid">
   <div class="card">
@@ -57,9 +77,11 @@
   </div>
 
   <div class="card">
-    <h2>Bloom filter</h2>
+    <h2>Bloom filter (counting + decay)</h2>
     <div class="row"><span>IPs added</span><span id="bloom_added">0</span></div>
-    <div class="row"><span>Bits</span><span id="bloom_bits">0</span></div>
+    <div class="row"><span>Slots used</span><span id="bloom_fill">0%</span></div>
+    <div class="row"><span>Decay passes</span><span id="bloom_decays">0</span></div>
+    <div class="row"><span>Next decay in</span><span id="bloom_countdown" style="color:#58a6ff; font-weight:600;">—</span></div>
     <div class="row"><span>Hashes (k)</span><span id="bloom_k">0</span></div>
     <div class="row"><span>Est. FP rate</span><span id="bloom_fp">0</span></div>
   </div>
@@ -92,7 +114,7 @@
   </div>
 
   <div class="card" style="grid-column: span 2;">
-    <h2>Recent blocks</h2>
+    <h2>Recent blocks <a href="/api/blocks.csv">export CSV</a></h2>
     <table><thead><tr><th>Time</th><th>IP</th><th>Reason</th><th>Country</th><th>ASN</th></tr></thead><tbody id="blocks"></tbody></table>
   </div>
 </div>
@@ -107,6 +129,15 @@ function fmtUptime(s) {
   return m + "m " + sec + "s";
 }
 const SVGNS = 'http://www.w3.org/2000/svg';
+let decayLeft = null, decayInterval = 0;
+function renderCountdown() {
+  const el = document.getElementById('bloom_countdown');
+  if (decayLeft === null || !decayInterval) { el.textContent = '—'; return; }
+  el.textContent = Math.max(0, decayLeft) + 's';
+}
+setInterval(() => {
+  if (decayLeft !== null && decayLeft > 0) { decayLeft -= 1; renderCountdown(); }
+}, 1000);
 function drawChart(history) {
   const svg = document.getElementById('chart');
   svg.innerHTML = '';
@@ -180,7 +211,11 @@ async function tick() {
       al.appendChild(row);
     }
     document.getElementById('bloom_added').textContent = s.bloom.added;
-    document.getElementById('bloom_bits').textContent = s.bloom.bits;
+    document.getElementById('bloom_fill').textContent = (s.bloom.fill_ratio * 100).toFixed(3) + '%';
+    document.getElementById('bloom_decays').textContent = s.bloom.decays;
+    decayLeft = s.bloom.seconds_to_decay;
+    decayInterval = s.bloom.decay_interval;
+    renderCountdown();
     document.getElementById('bloom_k').textContent = s.bloom.hashes;
     document.getElementById('bloom_fp').textContent = (s.bloom.estimated_fp_rate * 100).toFixed(4) + '%';
 
@@ -221,6 +256,22 @@ async function tick() {
       row.innerHTML = '<span><code>' + ip + '</code></span>'
         + '<span class="reason-manual_block">manual</span>';
       ml.appendChild(row);
+    }
+
+    const recentBps = (s.history || []).slice(-5).map(h => h.bps);
+    const peakBps = recentBps.length ? Math.max(...recentBps) : 0;
+    const status = document.getElementById('status');
+    const label = document.getElementById('status_label');
+    const detail = document.getElementById('status_detail');
+    if (peakBps >= s.alert_threshold_bps) {
+      status.className = 'status status-alert';
+      label.textContent = 'UNDER ATTACK';
+      detail.textContent = 'Mitigating — ' + peakBps + ' blocks/sec (threshold '
+        + s.alert_threshold_bps + ')';
+    } else {
+      status.className = 'status status-ok';
+      label.textContent = 'SYSTEM PROTECTED';
+      detail.textContent = 'Monitoring traffic — no active threat';
     }
 
     drawChart(s.history);
