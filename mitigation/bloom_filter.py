@@ -3,12 +3,12 @@ import threading
 
 
 class BloomFilter:
-    """Counting Bloom filter with decay.
+    """Counting Bloom filter.
 
-    Each slot is an 8-bit counter rather than a single bit, so membership can
-    fade: a periodic decay() decrements every counter, and an IP ages out once
-    all of its counters reach zero. This turns blocks into *temporary* blocks
-    instead of permanent-until-restart ones.
+    Each slot is an 8-bit counter rather than a single bit. Counting is what
+    makes per-entry removal possible: when a blocked IP's TTL expires, remove()
+    decrements its counters so it stops matching. A plain bit-array Bloom
+    filter could never un-set a member.
     """
 
     def __init__(self, num_bits: int = 100_000, num_hashes: int = 4):
@@ -16,9 +16,7 @@ class BloomFilter:
         self.num_hashes = num_hashes
         self.counters = bytearray(num_bits)
         self.added = 0          # cumulative add() calls
-        self.decays = 0         # cumulative decay() passes
-        self.decay_interval = 0     # seconds between decay passes (set by decay thread)
-        self.next_decay_at = 0.0    # wall-clock time of the next decay pass
+        self.removed = 0        # cumulative remove() calls
         self._lock = threading.Lock()
 
     def _indices(self, item: str):
@@ -35,19 +33,18 @@ class BloomFilter:
                     self.counters[idx] += 1
             self.added += 1
 
+    def remove(self, item: str) -> None:
+        """Decrement the counters for an item, undoing one add(). Once every
+        counter reaches zero the item no longer matches."""
+        with self._lock:
+            for idx in self._indices(item):
+                if self.counters[idx] > 0:
+                    self.counters[idx] -= 1
+            self.removed += 1
+
     def __contains__(self, item: str) -> bool:
         with self._lock:
             return all(self.counters[idx] > 0 for idx in self._indices(item))
-
-    def decay(self) -> None:
-        """Decrement every non-zero counter by one. Entries added before the
-        previous decay pass drop to zero and stop matching."""
-        with self._lock:
-            c = self.counters
-            for i in range(len(c)):
-                if c[i]:
-                    c[i] -= 1
-            self.decays += 1
 
     def fill_ratio(self) -> float:
         with self._lock:

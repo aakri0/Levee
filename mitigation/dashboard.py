@@ -34,12 +34,14 @@ def run_dashboard(stats: dict, stats_lock: threading.Lock, blocker, bucket, bloo
             "added": bloom.added,
             "bits": bloom.num_bits,
             "hashes": bloom.num_hashes,
-            "decays": bloom.decays,
-            "decay_interval": bloom.decay_interval,
-            "seconds_to_decay": max(0, round(bloom.next_decay_at - time.time())),
+            "removed": bloom.removed,
             "fill_ratio": round(bloom.fill_ratio(), 6),
             "estimated_fp_rate": round(bloom.estimated_fp_rate(), 6),
         }
+        snap["active_blocks"] = [
+            {"ip": ip, "expires_in": round(secs, 1)}
+            for ip, secs in blocker.active_blocks()
+        ]
         snap["allowlist"] = sorted(blocker.allowlist)
         snap["manual_blocks"] = sorted(blocker.manual_blocks)
         snap["top_buckets"] = [
@@ -104,6 +106,26 @@ def run_dashboard(stats: dict, stats_lock: threading.Lock, blocker, bucket, bloo
             "was_manually_blocked": was_manual,
             "note": note,
             "manual_blocks": sorted(blocker.manual_blocks),
+        })
+
+    @app.route("/api/allow", methods=["POST"])
+    def api_allow():
+        ip = _request_ip()
+        if not ip:
+            return jsonify({"error": "missing 'ip' in JSON body"}), 400
+        blocker.allow(ip)
+        return jsonify({"allowed": ip, "allowlist": sorted(blocker.allowlist)})
+
+    @app.route("/api/unallow", methods=["POST"])
+    def api_unallow():
+        ip = _request_ip()
+        if not ip:
+            return jsonify({"error": "missing 'ip' in JSON body"}), 400
+        was_allowed = blocker.unallow(ip)
+        return jsonify({
+            "removed": ip,
+            "was_allowlisted": was_allowed,
+            "allowlist": sorted(blocker.allowlist),
         })
 
     @app.route("/metrics")

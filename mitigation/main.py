@@ -36,15 +36,15 @@ def start_sampler(stats: dict, stats_lock: threading.Lock):
     threading.Thread(target=run, daemon=True).start()
 
 
-def start_decay(bloom, interval_sec: int):
-    """Periodically decay the counting Bloom filter so blocks expire."""
-    bloom.decay_interval = interval_sec
-
+def start_reaper(blocker, bucket, interval_sec: float = 1.0):
+    """Expire per-IP blocks whose TTL has elapsed. Idles while the leaky
+    bucket tracks no IPs — nothing can be blocked, so there is nothing to do."""
     def run():
         while True:
-            bloom.next_decay_at = time.time() + interval_sec
             time.sleep(interval_sec)
-            bloom.decay()
+            if bucket.count() == 0:
+                continue
+            blocker.expire_due()
     threading.Thread(target=run, daemon=True).start()
 
 
@@ -80,7 +80,8 @@ def main():
     if allowlist:
         print(f"[levee] allowlist active for {len(allowlist)} IP(s): {sorted(allowlist)}")
 
-    blocker = Blocker(bloom, bucket, stats, allowlist=allowlist)
+    block_ttl = env_int("BLOCK_TTL_SEC", 60)
+    blocker = Blocker(bloom, bucket, stats, allowlist=allowlist, block_ttl=block_ttl)
 
     sniffer = PacketSniffer(iface=iface, stats=stats, stats_lock=stats_lock)
     sniffer.start()
@@ -91,9 +92,9 @@ def main():
 
     start_sampler(stats, stats_lock)
 
-    decay_sec = env_int("BLOCK_DECAY_SEC", 60)
-    start_decay(bloom, decay_sec)
-    print(f"[levee] temporary blocks: Bloom filter decays every {decay_sec}s")
+    start_reaper(blocker, bucket)
+    print(f"[levee] temporary blocks: each blocked IP expires {block_ttl}s "
+          f"after it is blocked, then leaves the Bloom filter and leaky bucket")
 
     print(f"[levee] mitigation up. proxying :8080 -> {target_host}:{target_port}, sniffing {iface}")
     run_dashboard(stats, stats_lock, blocker, bucket, bloom, host="0.0.0.0", port=5000)

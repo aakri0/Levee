@@ -72,18 +72,28 @@
 
   <div class="card">
     <h2>Allowlist</h2>
+    <div style="display:flex; gap:6px; margin-bottom:8px;">
+      <input id="allow_ip" placeholder="e.g. 172.30.0.50" style="flex:1;">
+      <button onclick="allowAdd()">Add</button>
+      <button onclick="allowRemove()">Remove</button>
+    </div>
+    <div class="sub" id="allow_msg" style="margin:0 0 8px; min-height:16px;"></div>
     <div class="row"><span>Trusted IPs</span><span id="allowlist_count">0</span></div>
     <div id="allowlist"></div>
   </div>
 
   <div class="card">
-    <h2>Bloom filter (counting + decay)</h2>
+    <h2>Bloom filter (counting)</h2>
     <div class="row"><span>IPs added</span><span id="bloom_added">0</span></div>
+    <div class="row"><span>IPs removed (expired)</span><span id="bloom_removed">0</span></div>
     <div class="row"><span>Slots used</span><span id="bloom_fill">0%</span></div>
-    <div class="row"><span>Decay passes</span><span id="bloom_decays">0</span></div>
-    <div class="row"><span>Next decay in</span><span id="bloom_countdown" style="color:#58a6ff; font-weight:600;">—</span></div>
     <div class="row"><span>Hashes (k)</span><span id="bloom_k">0</span></div>
     <div class="row"><span>Est. FP rate</span><span id="bloom_fp">0</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Active blocks — TTL countdown</h2>
+    <table><thead><tr><th>IP</th><th>Expires in</th></tr></thead><tbody id="active_blocks"></tbody></table>
   </div>
 
   <div class="card">
@@ -129,14 +139,28 @@ function fmtUptime(s) {
   return m + "m " + sec + "s";
 }
 const SVGNS = 'http://www.w3.org/2000/svg';
-let decayLeft = null, decayInterval = 0;
-function renderCountdown() {
-  const el = document.getElementById('bloom_countdown');
-  if (decayLeft === null || !decayInterval) { el.textContent = '—'; return; }
-  el.textContent = Math.max(0, decayLeft) + 's';
+let activeBlocks = [];
+function renderActiveBlocks() {
+  const tb = document.getElementById('active_blocks');
+  tb.innerHTML = '';
+  if (!activeBlocks.length) {
+    tb.innerHTML = '<tr><td colspan="2" style="color:#8b949e">none</td></tr>';
+    return;
+  }
+  for (const b of activeBlocks) {
+    const secs = Math.max(0, b.expires_in);
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td><code>' + b.ip + '</code></td>'
+      + '<td style="color:#58a6ff; font-weight:600;">' + secs.toFixed(0) + 's</td>';
+    tb.appendChild(tr);
+  }
 }
 setInterval(() => {
-  if (decayLeft !== null && decayLeft > 0) { decayLeft -= 1; renderCountdown(); }
+  let changed = false;
+  for (const b of activeBlocks) {
+    if (b.expires_in > 0) { b.expires_in -= 1; changed = true; }
+  }
+  if (changed) renderActiveBlocks();
 }, 1000);
 function drawChart(history) {
   const svg = document.getElementById('chart');
@@ -173,6 +197,30 @@ async function manualBlock() {
   const j = await r.json();
   document.getElementById('manual_msg').textContent =
     r.ok ? ('Blocked ' + ip) : (j.error || 'error');
+}
+async function allowAdd() {
+  const ip = document.getElementById('allow_ip').value.trim();
+  if (!ip) return;
+  const r = await fetch('/api/allow', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ip})
+  });
+  const j = await r.json();
+  document.getElementById('allow_msg').textContent =
+    r.ok ? ('Added ' + ip + ' to allowlist') : (j.error || 'error');
+}
+async function allowRemove() {
+  const ip = document.getElementById('allow_ip').value.trim();
+  if (!ip) return;
+  const r = await fetch('/api/unallow', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ip})
+  });
+  const j = await r.json();
+  document.getElementById('allow_msg').textContent =
+    r.ok ? (j.was_allowlisted ? ('Removed ' + ip + ' from allowlist')
+                              : (ip + ' was not on the allowlist'))
+         : (j.error || 'error');
 }
 async function manualUnblock() {
   const ip = document.getElementById('manual_ip').value.trim();
@@ -211,13 +259,13 @@ async function tick() {
       al.appendChild(row);
     }
     document.getElementById('bloom_added').textContent = s.bloom.added;
+    document.getElementById('bloom_removed').textContent = s.bloom.removed;
     document.getElementById('bloom_fill').textContent = (s.bloom.fill_ratio * 100).toFixed(3) + '%';
-    document.getElementById('bloom_decays').textContent = s.bloom.decays;
-    decayLeft = s.bloom.seconds_to_decay;
-    decayInterval = s.bloom.decay_interval;
-    renderCountdown();
     document.getElementById('bloom_k').textContent = s.bloom.hashes;
     document.getElementById('bloom_fp').textContent = (s.bloom.estimated_fp_rate * 100).toFixed(4) + '%';
+
+    activeBlocks = (s.active_blocks || []).map(b => ({ip: b.ip, expires_in: b.expires_in}));
+    renderActiveBlocks();
 
     const proto = document.getElementById('proto');
     proto.innerHTML = '';

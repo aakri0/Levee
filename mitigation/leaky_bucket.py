@@ -31,6 +31,15 @@ class LeakyBucketRegistry:
                 self._buckets.popitem(last=False)
             return True
 
+    def remove(self, ip: str) -> bool:
+        """Drop an IP's bucket entirely. Returns True if it was being tracked."""
+        with self._lock:
+            return self._buckets.pop(ip, None) is not None
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._buckets)
+
     def snapshot(self, top_n: int = 10):
         now = time.monotonic()
         with self._lock:
