@@ -80,6 +80,42 @@ Set on the `mitigation` service in `docker-compose.yml`:
 At m=100,000 / k=4, the estimated false-positive rate stays well under 0.001%
 for up to ~1,000 blocked IPs. The dashboard shows the live estimate.
 
+## When is traffic classified as an attack?
+
+A source IP is classified as abusive by its **per-IP leaky bucket**. Each
+connection adds one token; the bucket drains at `BUCKET_LEAK_RATE` tokens per
+second (default **10/s**) and overflows once it would exceed `BUCKET_CAPACITY`
+(default **20**).
+
+So, for a source sending at a sustained rate of *R* requests/second:
+
+- **R ≤ 10 req/s** — the bucket drains as fast as it fills; the source is
+  never classified as an attack.
+- **R > 10 req/s** — the bucket fills at `R − 10` tokens/s and overflows after
+  roughly `20 / (R − 10)` seconds. The first 20 requests are tolerated as a
+  burst allowance.
+
+On overflow the IP is added to the Bloom filter and every later connection is
+dropped (`bloom_hit`) until its block TTL expires. In short: **the per-IP
+attack threshold is a sustained rate above `BUCKET_LEAK_RATE` (10 req/s), after
+a burst of `BUCKET_CAPACITY` (20 requests).**
+
+Separately, the dashboard's red **"UNDER ATTACK"** status is a system-wide
+indicator (it does not change enforcement) and trips when the measured
+blocks/second crosses `ALERT_BPS` (default **20**).
+
+### Where to change it
+
+- **At runtime (recommended):** edit the environment variables on the
+  `mitigation` service in [`docker-compose.yml`](docker-compose.yml) —
+  `BUCKET_LEAK_RATE`, `BUCKET_CAPACITY`, and `ALERT_BPS` — then restart.
+- **In code (the defaults):** the leaky-bucket thresholds are set in
+  [`mitigation/main.py`](mitigation/main.py), in the `LeakyBucketRegistry(...)`
+  constructor call — `env_float("BUCKET_CAPACITY", 20.0)` and
+  `env_float("BUCKET_LEAK_RATE", 10.0)`. The "under attack" threshold default is
+  in [`mitigation/dashboard.py`](mitigation/dashboard.py):
+  `alert_threshold_bps = int(os.environ.get("ALERT_BPS", 20))`.
+
 ## Project layout
 
 ```
@@ -103,6 +139,8 @@ The dashboard at `http://localhost:5001` auto-refreshes every second and shows:
 - A pulsing **system-status panel** — green "SYSTEM PROTECTED", red "UNDER
   ATTACK" once blocks/sec crosses `ALERT_BPS`.
 - Decision counters (allowed, blocked, block rate, reasons).
+- Packets/second received, and **leaky-bucket throughput** — leak rate,
+  per-IP capacity, packets remaining in buckets, and packets forwarded.
 - **Counting Bloom filter** stats (IPs added/removed, slots used, FP rate).
 - The live **allowlist** with Add / Remove controls.
 - A rolling 60-second **traffic chart** (packets/sec and blocks/sec).
@@ -165,6 +203,8 @@ labelled locally without a network call.
   "block_reasons": {"bucket_overflow": 1, "bloom_hit": 1304},
   "bloom": {"added": 1, "bits": 100000, "hashes": 4, "removed": 0,
             "fill_ratio": 0.00004, "estimated_fp_rate": 0.0},
+  "bucket": {"leak_rate": 10.0, "capacity": 20.0,
+             "packets_remaining": 6.0, "tracked_ips": 2},
   "active_blocks": [{"ip": "172.30.0.30", "expires_in": 42.0}],
   "top_buckets": [{"ip": "172.30.0.30", "level": 0.0}],
   "recent_blocks": [{"ts": 1778..., "ip": "172.30.0.30", "reason": "bloom_hit",

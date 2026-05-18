@@ -40,6 +40,16 @@ class LeakyBucketRegistry:
         with self._lock:
             return len(self._buckets)
 
+    def totals(self) -> "tuple[float, int]":
+        """(packets_remaining, ips_tracked): tokens still sitting in all
+        buckets (after applying leak) and how many IPs are tracked."""
+        now = time.monotonic()
+        with self._lock:
+            remaining = 0.0
+            for level, last in self._buckets.values():
+                remaining += max(0.0, level - (now - last) * self.leak_rate)
+            return remaining, len(self._buckets)
+
     def snapshot(self, top_n: int = 10):
         now = time.monotonic()
         with self._lock:

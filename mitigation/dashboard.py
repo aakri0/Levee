@@ -42,6 +42,13 @@ def run_dashboard(stats: dict, stats_lock: threading.Lock, blocker, bucket, bloo
             {"ip": ip, "expires_in": round(secs, 1)}
             for ip, secs in blocker.active_blocks()
         ]
+        remaining, tracked = bucket.totals()
+        snap["bucket"] = {
+            "leak_rate": bucket.leak_rate,
+            "capacity": bucket.capacity,
+            "packets_remaining": round(remaining, 1),
+            "tracked_ips": tracked,
+        }
         snap["allowlist"] = sorted(blocker.allowlist)
         snap["manual_blocks"] = sorted(blocker.manual_blocks)
         snap["top_buckets"] = [

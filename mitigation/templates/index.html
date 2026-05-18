@@ -55,7 +55,7 @@
 
 <div class="grid">
   <div class="card">
-    <h2>Packets / sec</h2>
+    <h2>Packets / sec (received)</h2>
     <div class="big" id="pps">0</div>
     <div class="row"><span>Total packets</span><span id="ptotal">0</span></div>
     <div class="row"><span>Uptime</span><span id="uptime">0s</span></div>
@@ -99,6 +99,14 @@
   <div class="card">
     <h2>Protocol mix</h2>
     <div id="proto"></div>
+  </div>
+
+  <div class="card">
+    <h2>Leaky bucket throughput</h2>
+    <div class="row"><span>Leak rate</span><span id="bk_leak">0/s</span></div>
+    <div class="row"><span>Capacity per IP</span><span id="bk_cap">0</span></div>
+    <div class="row"><span>Packets remaining (in buckets)</span><span id="bk_rem">0</span></div>
+    <div class="row"><span>Packets sent (forwarded)</span><span id="bk_sent">0</span></div>
   </div>
 
   <div class="card">
@@ -263,6 +271,11 @@ async function tick() {
     document.getElementById('bloom_fill').textContent = (s.bloom.fill_ratio * 100).toFixed(3) + '%';
     document.getElementById('bloom_k').textContent = s.bloom.hashes;
     document.getElementById('bloom_fp').textContent = (s.bloom.estimated_fp_rate * 100).toFixed(4) + '%';
+
+    document.getElementById('bk_leak').textContent = s.bucket.leak_rate + '/s';
+    document.getElementById('bk_cap').textContent = s.bucket.capacity;
+    document.getElementById('bk_rem').textContent = s.bucket.packets_remaining;
+    document.getElementById('bk_sent').textContent = s.allowed;
 
     activeBlocks = (s.active_blocks || []).map(b => ({ip: b.ip, expires_in: b.expires_in}));
     renderActiveBlocks();
